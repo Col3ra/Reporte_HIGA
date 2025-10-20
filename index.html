@@ -1,0 +1,221 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Reporte Docente — Asistencia HIGA</title>
+<style>
+  body{font-family:system-ui,-apple-system,Segoe UI,Roboto,Arial;margin:16px}
+  .card{max-width:960px;margin:0 auto;padding:16px;border:1px solid #ddd;border-radius:10px}
+  h2{margin:0 0 12px;text-align:center}
+  .row{display:flex;gap:12px;flex-wrap:wrap}
+  .row > div{flex:1;min-width:180px}
+  label{display:block;margin-top:8px;font-weight:600}
+  input,select,button{width:100%;padding:10px;border:1px solid #ccc;border-radius:8px;margin-top:6px}
+  table{width:100%;border-collapse:collapse;margin-top:16px;font-size:14px}
+  th,td{border:1px solid #ddd;padding:6px 8px}
+  th{background:#f7f7f7;text-align:left}
+  .toolbar{display:flex;gap:8px;justify-content:flex-end;margin-top:8px}
+  .muted{color:#666;font-size:12px}
+</style>
+
+<div class="card">
+  <h2>Reporte Docente — Asistencia HIGA</h2>
+
+  <div class="row">
+    <div>
+      <label>Materia</label>
+      <select id="materia"></select>
+    </div>
+    <div>
+      <label>Fecha</label>
+      <input id="fecha" type="date">
+    </div>
+    <div>
+      <label>Franja horaria (1 hora)</label>
+      <select id="hora">
+        <option value="all">Todo el día</option>
+      </select>
+    </div>
+    <div>
+      <label>Comisión (opcional)</label>
+      <input id="comision" placeholder="Ej: 1, 2, 3…">
+    </div>
+  </div>
+
+  <div class="toolbar">
+    <button id="buscar">Buscar</button>
+    <button id="abrir">Abrir URL de prueba</button>
+    <button id="copiar">Copiar tabla</button>
+  </div>
+
+  <div id="info" class="muted"></div>
+
+  <table id="tabla">
+    <thead>
+      <tr>
+        <th>Fecha</th>
+        <th>Hora</th>
+        <th>Nombre</th>
+        <th>Comisión</th>
+        <th>Estado</th>
+      </tr>
+    </thead>
+    <tbody></tbody>
+  </table>
+</div>
+
+<script>
+/* ===== Config ===== */
+// Usa la URL alternativa (googleusercontent) mientras probás para evitar problemas de deploy.
+const API = "https://script.google.com/macros/s/AKfycbze0SjrPv5gjA_iWqNZvKzvqTD89-ffSc5JFfiyIhWFDQRxPSaksylYtL1-DM5f329o/exec";
+
+/* ===== Utiles ===== */
+function jsonp(url){
+  return new Promise((resolve, reject)=>{
+    const cb = '__cb_' + Math.random().toString(36).slice(2);
+    const cleanup = () => { delete window[cb]; if (script && script.parentNode) script.parentNode.removeChild(script); };
+    window[cb] = (data) => { cleanup(); resolve(data); };
+    const script = document.createElement('script');
+    script.src = url + (url.includes('?')?'&':'?') + 'callback=' + cb;
+    script.onerror = () => { cleanup(); reject(new Error('JSONP error')); };
+    document.head.appendChild(script);
+  });
+}
+function fmt2(n){ return n<10 ? '0'+n : ''+n; }
+
+/* ===== Controles ===== */
+const selMateria = document.getElementById('materia');
+const inpFecha   = document.getElementById('fecha');
+const selHora    = document.getElementById('hora');
+const inpComis   = document.getElementById('comision');
+const btnBuscar  = document.getElementById('buscar');
+const btnAbrir   = document.getElementById('abrir');
+const btnCopiar  = document.getElementById('copiar');
+const info       = document.getElementById('info');
+const tbody      = document.querySelector('#tabla tbody');
+
+/* Poblar horas */
+for (let h=0; h<24; h++){
+  const opt = document.createElement('option');
+  opt.value = ''+h;
+  opt.textContent = `${fmt2(h)}:00 — ${fmt2((h+1)%24)}:00`;
+  selHora.appendChild(opt);
+}
+
+/* Materias desde Apps Script (REST normal) */
+async function loadMaterias(){
+  try{
+    const r = await fetch(API + '?action=materias');
+    if (!r.ok) throw new Error('HTTP '+r.status);
+    const arr = await r.json();
+    selMateria.innerHTML = '';
+    arr.forEach(m=>{
+      const o = document.createElement('option');
+      o.value = m.id; o.textContent = `${m.id} — ${m.nombre}`;
+      selMateria.appendChild(o);
+    });
+  }catch(e){
+    selMateria.innerHTML = '<option value="">(Error cargando materias)</option>';
+    console.error('Materias ERROR:', e);
+  }
+}
+
+/* Construye la URL del endpoint list con los filtros actuales */
+function buildListURL(){
+  const materiaId = selMateria.value;
+  const date = inpFecha.value;
+  const hour = selHora.value;
+  const comision = inpComis.value.trim();
+
+  const u = new URL(API);
+  u.searchParams.set('action','list');
+  u.searchParams.set('materiaId', materiaId || '');
+  u.searchParams.set('date', date || '');
+  if (hour && hour !== 'all') u.searchParams.set('hour', hour);
+  if (comision) u.searchParams.set('comision', comision);
+  return u.toString();
+}
+
+/* Buscar y renderizar tabla */
+async function buscar(){
+  const materiaId = selMateria.value;
+  const date = inpFecha.value;
+  if (!materiaId || !date){
+    info.textContent = 'Elegí materia y fecha.'; return;
+  }
+
+  const url = buildListURL();
+  console.log('URL consulta:', url); // <<< LOG 1
+  info.textContent = 'Consultando…';
+  tbody.innerHTML = '';
+
+  try{
+    const data = await jsonp(url);
+    console.log('Respuesta cruda:', data); // <<< LOG 2
+
+    if (!data || !data.ok) throw new Error(data && data.error || 'Respuesta inválida');
+    const rows = Array.isArray(data.rows) ? data.rows : [];
+
+    if (!rows.length){
+      info.textContent = 'Sin registros para los filtros elegidos.';
+      return;
+    }
+
+    const frag = document.createDocumentFragment();
+    rows.forEach(r=>{
+      const tr = document.createElement('tr');
+      tr.innerHTML = `
+        <td>${r.fecha || ''}</td>
+        <td>${r.hora  || ''}</td>
+        <td>${r.nombre|| ''}</td>
+        <td>${r.comision || ''}</td>
+        <td>${r.estado|| ''}</td>`;
+      frag.appendChild(tr);
+    });
+    tbody.appendChild(frag);
+    info.textContent = `Mostrando ${rows.length} registro(s).`;
+
+  }catch(err){
+    info.textContent = 'Error: ' + err.message;
+    console.error('List ERROR:', err);
+  }
+}
+
+/* Copiar tabla (TSV) al portapapeles */
+function copiarTabla(){
+  const rows = [...tbody.querySelectorAll('tr')];
+  if (!rows.length){ info.textContent = 'No hay datos para copiar.'; return; }
+  const header = ['Fecha','Hora','Nombre','Comisión','Estado'];
+  const lines = [header.join('\t')];
+  rows.forEach(tr=>{
+    const tds = [...tr.querySelectorAll('td')].map(td => td.textContent);
+    lines.push(tds.join('\t'));
+  });
+  const tsv = lines.join('\n');
+  navigator.clipboard.writeText(tsv)
+    .then(()=> info.textContent = 'Tabla copiada al portapapeles.')
+    .catch(()=> info.textContent = 'No se pudo copiar (permiso del navegador).');
+}
+
+/* Eventos */
+btnBuscar.addEventListener('click', buscar);
+btnAbrir.addEventListener('click', () => {
+  const url = buildListURL();
+  window.open(url + (url.includes('?') ? '&' : '?') + 'callback=__peek__', '_blank');
+});
+btnCopiar.addEventListener('click', copiarTabla);
+
+/* Autobuscar al cambiar filtros (menos fricción) */
+selMateria.addEventListener('change', buscar);
+inpFecha.addEventListener('change', buscar);
+selHora.addEventListener('change', buscar);
+inpComis.addEventListener('change', buscar);
+
+/* Init */
+loadMaterias();
+(() => {
+  // Fecha hoy por defecto
+  const d = new Date();
+  const yyyy = d.getFullYear(), mm = fmt2(d.getMonth()+1), dd = fmt2(d.getDate());
+  inpFecha.value = `${yyyy}-${mm}-${dd}`;
+})();
+</script>
